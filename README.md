@@ -88,14 +88,21 @@ can be overridden by a `YAY_AI_<KEY>` environment variable.
 
 ### Advisory vs blocking
 
-By default the review is **advisory** (`BLOCK=off`): it prints a verdict and lets yay's own
-diff/edit/confirm prompt remain the real gate — exactly like a human-in-the-loop review.
-This is safe because the review happens before any build step and the recipe is never
-executed.
+By default the review is **advisory** (`BLOCK=off`): it prints a verdict but never aborts,
+leaving yay's own diff/edit/confirm prompt as the real gate — exactly like a human-in-the-loop
+review. Running the review is safe in its own right: it happens before any build step, and the
+recipe is only ever read as text, never executed.
+
+But advisory mode only *informs* — it does not protect. A `DANGEROUS` verdict does not stop
+the install; its entire value depends on (1) yay's interactive confirm/diff prompt still being
+present and (2) you actually reading the verdict and choosing to abort there. If you install
+non-interactively (e.g. `yay --noconfirm`, or with the diff/edit prompts auto-answered), that
+gate is gone and advisory mode becomes a no-op — it will print a threat verdict and build
+anyway. For those cases, use `BLOCK` (below).
 
 If you want the hook to actually stop the install, set `BLOCK=dangerous` (abort on
 `DANGEROUS`) or `BLOCK=suspicious` (abort on `SUSPICIOUS` or worse). yay then aborts via
-`yay.abort()` before building.
+`yay.abort()` before building, regardless of how prompts are answered.
 
 If the backend is missing, errors, or times out, the tool **fails open** (reports `ERROR`,
 never blocks) so it can't lock you out of installing packages.
