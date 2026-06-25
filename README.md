@@ -117,6 +117,10 @@ consumed by the Lua hook) goes to stdout.
 - This is **advisory**, not a guarantee. AI can miss things or false-alarm. It complements,
   and does not replace, reading the build files yourself. Avoid security theater.
 
+## License
+
+[MIT](LICENSE)
+
 ---
 
 Inspired by [zackpollard/paru-ai-review](https://github.com/zackpollard/paru-ai-review),
