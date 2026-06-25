@@ -1,0 +1,236 @@
+#!/usr/bin/env bash
+#
+# yay-ai-review — AI-assisted security review of AUR PKGBUILDs for yay 13+.
+#
+# Reads the build recipe (PKGBUILD + any .install script) from a package
+# directory, hands it to an AI backend (Claude Code or OpenAI Codex) running
+# sandboxed with no network and no tools, and prints a verdict before yay
+# builds anything.
+#
+# It is invoked by the yay AURPreInstall Lua hook (see yay-ai-review.lua), but
+# also works standalone:  yay-ai-review [DIR]   (DIR defaults to $PWD).
+#
+# Contract with the Lua hook:
+#   - human-readable findings go to STDERR (streamed live to the terminal)
+#   - two machine-readable lines go to STDOUT:
+#         VERDICT=PASS|SUSPICIOUS|DANGEROUS|ERROR
+#         ACTION=pass|warn|block
+#   - always exits 0 (fail open); blocking is decided by ACTION, not exit code.
+
+set -uo pipefail
+
+# --- configuration -----------------------------------------------------------
+# Defaults, overridable by the config file, then by real environment variables.
+BACKEND="claude"
+MODEL=""                       # empty => per-backend default (resolved below)
+MAX_BYTES="60000"
+TIMEOUT="120"
+BLOCK="off"                    # off | suspicious | dangerous
+CLAUDE_BIN="claude"
+CODEX_BIN="codex"
+
+config_file="${XDG_CONFIG_HOME:-$HOME/.config}/yay-ai-review/config"
+if [[ -f "$config_file" ]]; then
+    # The config file is a simple KEY=value shell fragment.
+    # shellcheck source=/dev/null
+    source "$config_file"
+fi
+
+# Real environment variables take precedence over the config file.
+BACKEND="${YAY_AI_BACKEND:-$BACKEND}"
+MODEL="${YAY_AI_MODEL:-$MODEL}"
+MAX_BYTES="${YAY_AI_MAX_BYTES:-$MAX_BYTES}"
+TIMEOUT="${YAY_AI_TIMEOUT:-$TIMEOUT}"
+BLOCK="${YAY_AI_BLOCK:-$BLOCK}"
+CLAUDE_BIN="${YAY_AI_CLAUDE_BIN:-${CLAUDE_BIN}}"
+CODEX_BIN="${YAY_AI_CODEX_BIN:-${CODEX_BIN}}"
+
+# Resolve a per-backend default model when none was configured.
+if [[ -z "$MODEL" ]]; then
+    case "$BACKEND" in
+        claude) MODEL="claude-opus-4-8" ;;
+        codex)  MODEL="gpt-5.5" ;;
+    esac
+fi
+
+# --- colors (only when stderr is a terminal) ---------------------------------
+if [[ -t 2 ]]; then
+    C_RED=$'\033[1;31m'; C_YEL=$'\033[1;33m'; C_GRN=$'\033[1;32m'
+    C_DIM=$'\033[2m'; C_RST=$'\033[0m'
+else
+    C_RED=""; C_YEL=""; C_GRN=""; C_DIM=""; C_RST=""
+fi
+
+err() { printf '%s\n' "$*" >&2; }
+
+# --- review instructions sent to the AI --------------------------------------
+read -r -d '' REVIEW_PROMPT <<'EOF' || true
+You are a security reviewer for Arch Linux AUR build recipes. You are given the
+raw text of one or more PKGBUILD files and their accompanying .install scripts.
+These are the only files that execute code on the user's machine (during build
+and during package installation as root). Review ONLY this recipe text. You have
+no tools and no network; do not attempt to fetch anything.
+
+Look for supply-chain malware and abuse, e.g.: obfuscated or encoded commands;
+piping remote content straight into a shell; curl/wget to suspicious hosts;
+writing to sensitive paths or editing autostart/systemd/cron/sudoers; exfiltration
+of secrets, keys, or environment; base64/eval/hex tricks; suspicious source URLs
+that do not match the named project or maintainer; install scripts that do far
+more than register a package.
+
+Do NOT flag normal packaging behavior (standard makepkg phases, expected build
+tools, legitimate upstream URLs). Avoid security theater.
+
+Respond concisely with: a one-line verdict, then a short bulleted justification
+naming the specific lines/constructs. End your reply with EXACTLY one of these
+tokens on its own line:
+  VERDICT: DANGEROUS   (clear malicious or hostile behavior)
+  VERDICT: SUSPICIOUS  (anomalies that warrant a careful human look)
+  VERDICT: PASS        (nothing notable; standard recipe)
+EOF
+
+# --- discover packages -------------------------------------------------------
+dir="${1:-$PWD}"
+if [[ ! -d "$dir" ]]; then
+    err "${C_RED}yay-ai-review: not a directory: $dir${C_RST}"
+    printf 'VERDICT=ERROR\nACTION=warn\n'
+    exit 0
+fi
+
+# Follow symlinks (yay stores build files under symlinked dirs), bounded depth.
+mapfile -t pkgbuilds < <(find -L "$dir" -maxdepth 4 -type f -name PKGBUILD 2>/dev/null | sort)
+
+if [[ ${#pkgbuilds[@]} -eq 0 ]]; then
+    err "${C_DIM}yay-ai-review: no PKGBUILD found under $dir; nothing to review.${C_RST}"
+    printf 'VERDICT=PASS\nACTION=pass\n'
+    exit 0
+fi
+
+# --- backend invocation ------------------------------------------------------
+# Reads the recipe payload on stdin, prints the AI's reply on stdout.
+run_backend() {
+    local payload="$1"
+    case "$BACKEND" in
+        claude)
+            if ! command -v "$CLAUDE_BIN" >/dev/null 2>&1; then
+                return 127
+            fi
+            printf '%s' "$payload" | timeout "$TIMEOUT" "$CLAUDE_BIN" \
+                -p --model "$MODEL" --tools "" \
+                --append-system-prompt "$REVIEW_PROMPT"
+            ;;
+        codex)
+            if ! command -v "$CODEX_BIN" >/dev/null 2>&1; then
+                return 127
+            fi
+            # Codex takes a single prompt; prepend the instructions to the recipe.
+            printf '%s\n\n%s' "$REVIEW_PROMPT" "$payload" | timeout "$TIMEOUT" \
+                "$CODEX_BIN" exec - --model "$MODEL" \
+                --sandbox read-only --ask-for-approval never
+            ;;
+        *)
+            err "${C_RED}yay-ai-review: unknown BACKEND '$BACKEND' (use claude|codex)${C_RST}"
+            return 2
+            ;;
+    esac
+}
+
+# --- map a verdict to severity and decide blocking ---------------------------
+severity() {  # echoes 0=pass 1=suspicious 2=dangerous
+    case "$1" in
+        DANGEROUS)  echo 2 ;;
+        SUSPICIOUS) echo 1 ;;
+        *)          echo 0 ;;
+    esac
+}
+
+block_threshold() {  # echoes the severity at/above which we block, or 99 for off
+    case "$BLOCK" in
+        suspicious) echo 1 ;;
+        dangerous)  echo 2 ;;
+        *)          echo 99 ;;
+    esac
+}
+
+# --- review loop -------------------------------------------------------------
+worst="PASS"
+had_error=0
+
+for pkgbuild in "${pkgbuilds[@]}"; do
+    pkgdir="$(dirname "$pkgbuild")"
+    base="$(basename "$pkgdir")"
+
+    err ""
+    err "${C_DIM}── yay-ai-review: ${base} (backend: ${BACKEND}, model: ${MODEL}) ──${C_RST}"
+
+    # Build the payload: the PKGBUILD plus any .install scripts in the same dir.
+    # Read files as plain text only — never source or execute them.
+    {
+        printf '### PKGBUILD\n'
+        cat "$pkgbuild"
+        while IFS= read -r inst; do
+            printf '\n\n### %s\n' "$(basename "$inst")"
+            cat "$inst"
+        done < <(find -L "$pkgdir" -maxdepth 1 -type f -name '*.install' 2>/dev/null | sort)
+    } > /tmp/.yay-ai-review-payload.$$ 2>/dev/null
+
+    payload="$(head -c "$MAX_BYTES" /tmp/.yay-ai-review-payload.$$)"
+    rm -f /tmp/.yay-ai-review-payload.$$
+
+    reply="$(run_backend "$payload")"
+    rc=$?
+
+    if [[ $rc -eq 127 ]]; then
+        err "${C_YEL}yay-ai-review: backend '${BACKEND}' not found on PATH — skipping review (advisory).${C_RST}"
+        had_error=1
+        continue
+    elif [[ $rc -eq 124 ]]; then
+        err "${C_YEL}yay-ai-review: review timed out after ${TIMEOUT}s — skipping (advisory).${C_RST}"
+        had_error=1
+        continue
+    elif [[ $rc -ne 0 ]]; then
+        err "${C_YEL}yay-ai-review: backend exited ${rc} — skipping review (advisory).${C_RST}"
+        had_error=1
+        continue
+    fi
+
+    # Show the model's reasoning to the user.
+    err "$reply"
+
+    # Parse the verdict. Prefer the explicit trailing token; fall back to keywords.
+    verdict="PASS"
+    if grep -qiE 'VERDICT:[[:space:]]*DANGEROUS' <<<"$reply" || grep -qw DANGEROUS <<<"$reply"; then
+        verdict="DANGEROUS"
+    elif grep -qiE 'VERDICT:[[:space:]]*SUSPICIOUS' <<<"$reply" || grep -qw SUSPICIOUS <<<"$reply"; then
+        verdict="SUSPICIOUS"
+    fi
+
+    if [[ $(severity "$verdict") -gt $(severity "$worst") ]]; then
+        worst="$verdict"
+    fi
+done
+
+# --- summary -----------------------------------------------------------------
+err ""
+case "$worst" in
+    DANGEROUS)  err "${C_RED}yay-ai-review verdict: DANGEROUS — review the PKGBUILD carefully before proceeding.${C_RST}" ;;
+    SUSPICIOUS) err "${C_YEL}yay-ai-review verdict: SUSPICIOUS — worth a manual look at the build files.${C_RST}" ;;
+    *)          err "${C_GRN}yay-ai-review verdict: PASS — nothing notable found.${C_RST}" ;;
+esac
+err "${C_DIM}This is advisory. yay's own diff/edit/confirm prompt is the real gate.${C_RST}"
+
+# --- emit machine-readable result for the Lua hook ---------------------------
+if [[ $had_error -eq 1 && "$worst" == "PASS" ]]; then
+    # Couldn't actually review anything — report ERROR rather than a false PASS.
+    printf 'VERDICT=ERROR\nACTION=warn\n'
+    exit 0
+fi
+
+action="warn"
+[[ "$worst" == "PASS" ]] && action="pass"
+if [[ $(severity "$worst") -ge $(block_threshold) ]]; then
+    action="block"
+fi
+
+printf 'VERDICT=%s\nACTION=%s\n' "$worst" "$action"
+exit 0

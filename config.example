@@ -1,0 +1,30 @@
+# yay-ai-review configuration
+#
+# Copy to:  ~/.config/yay-ai-review/config   (or $XDG_CONFIG_HOME/yay-ai-review/config)
+# This file is sourced as a shell fragment, so use KEY=value with no spaces
+# around '='. Every value here can also be overridden by a YAY_AI_<KEY>
+# environment variable (e.g. YAY_AI_BACKEND, YAY_AI_MODEL), which wins.
+
+# Which AI backend to use: "claude" (Claude Code CLI) or "codex" (OpenAI Codex CLI).
+BACKEND=claude
+
+# Model passed to the backend. Leave empty to use the per-backend default
+# (claude => claude-opus-4-8, codex => gpt-5.5).
+MODEL=
+
+# Max bytes of recipe text sent to the model per package (controls token usage).
+MAX_BYTES=60000
+
+# Hard timeout (seconds) for a single backend invocation.
+TIMEOUT=120
+
+# Blocking policy. The review is advisory by default; yay's own diff/edit/confirm
+# prompt is the real gate. Set this to make the hook actually abort the install:
+#   off         never abort (advisory only) -- default
+#   suspicious  abort on SUSPICIOUS or worse
+#   dangerous   abort on DANGEROUS only
+BLOCK=off
+
+# Paths to the backend binaries (defaults look them up on PATH).
+CLAUDE_BIN=claude
+CODEX_BIN=codex

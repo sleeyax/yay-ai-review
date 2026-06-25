@@ -1,0 +1,11 @@
+-- Example ~/.config/yay/init.lua
+--
+-- yay loads this file on startup (see https://jguer.github.io/yay/lua.html).
+-- The single line below enables yay-ai-review, assuming yay-ai-review.lua is
+-- installed alongside this file at ~/.config/yay/yay-ai-review.lua
+-- (install.sh does that for you).
+require("yay-ai-review")
+
+-- Backend, model, and blocking policy are configured separately in
+--   ~/.config/yay-ai-review/config
+-- not here.
