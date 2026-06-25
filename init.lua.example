@@ -1,9 +1,13 @@
 -- Example ~/.config/yay/init.lua
 --
 -- yay loads this file on startup (see https://jguer.github.io/yay/lua.html).
--- The single line below enables yay-ai-review, assuming yay-ai-review.lua is
+-- The lines below enable yay-ai-review, assuming yay-ai-review.lua is
 -- installed alongside this file at ~/.config/yay/yay-ai-review.lua
 -- (install.sh does that for you).
+--
+-- yay's Lua does not search the config dir, so we first prepend this file's
+-- own directory to package.path so the require() below can resolve.
+package.path = (debug.getinfo(1, "S").source:match("^@?(.*/)") or "") .. "?.lua;" .. package.path
 require("yay-ai-review")
 
 -- Backend, model, and blocking policy are configured separately in

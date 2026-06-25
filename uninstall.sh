@@ -36,10 +36,12 @@ fi
 # 3. unwire init.lua
 init_lua="$yay_cfg_dir/init.lua"
 require_line='require("yay-ai-review")'
+path_line='package.path = (debug.getinfo(1, "S").source:match("^@?(.*/)") or "") .. "?.lua;" .. package.path'
 if [[ -f "$init_lua" ]] && grep -qF "$require_line" "$init_lua"; then
-    # Drop the require() line and the comment we added above it.
+    # Drop the require() line, the package.path line, and the comment above them.
     tmp="$(mktemp)"
     grep -vF -e "$require_line" \
+            -e "$path_line" \
             -e '-- enable AI PKGBUILD review (yay-ai-review)' "$init_lua" > "$tmp"
     cat "$tmp" > "$init_lua"
     rm -f "$tmp"

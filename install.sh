@@ -37,6 +37,9 @@ fi
 # 4. wire up init.lua
 init_lua="$yay_cfg_dir/init.lua"
 require_line='require("yay-ai-review")'
+# yay's Lua does not search the config dir, so make the require() resolve by
+# prepending init.lua's own directory to package.path first.
+path_line='package.path = (debug.getinfo(1, "S").source:match("^@?(.*/)") or "") .. "?.lua;" .. package.path'
 if [[ -f "$init_lua" ]] && grep -qF "$require_line" "$init_lua"; then
     info "init.lua already requires yay-ai-review"
 else
@@ -45,10 +48,11 @@ else
     if [[ "$reply" =~ ^[Yy]$ ]]; then
         mkdir -p "$yay_cfg_dir"
         # Append only — never rewrite the user's existing config.
-        printf '\n-- enable AI PKGBUILD review (yay-ai-review)\n%s\n' "$require_line" >> "$init_lua"
+        printf '\n-- enable AI PKGBUILD review (yay-ai-review)\n%s\n%s\n' "$path_line" "$require_line" >> "$init_lua"
         info "Appended require() to $init_lua"
     else
-        warn "Skipped. Add this line to $init_lua yourself to enable the hook:"
+        warn "Skipped. Add these lines to $init_lua yourself to enable the hook:"
+        warn "    $path_line"
         warn "    $require_line"
     fi
 fi
