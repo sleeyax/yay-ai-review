@@ -58,6 +58,19 @@ cd yay-ai-review
 
 That `require` line is all that's needed in `init.lua` (see `init.lua.example`).
 
+## Uninstall
+
+```bash
+./uninstall.sh
+```
+
+`uninstall.sh` reverses the install:
+
+- removes `yay-ai-review` from `~/.local/bin`,
+- removes `yay-ai-review.lua` from `~/.config/yay/`,
+- removes the `require("yay-ai-review")` line (and its comment) from `~/.config/yay/init.lua`,
+- offers to delete `~/.config/yay-ai-review/` (kept by default, since it holds your config).
+
 ## Configuration
 
 All settings live in `~/.config/yay-ai-review/config` (a simple `KEY=value` file). Any value
